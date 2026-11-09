@@ -98,6 +98,50 @@ lag_labels <- c(
     `1` = "1"
 )
 
+format_mape_axis <- function(x) {
+    labels <- formatC(x, format = "f", digits = 2)
+    labels <- sub("0+$", "", labels)
+    labels <- sub("\\.$", "", labels)
+    paste0(labels, "%")
+}
+
+# Arrange the nine datasets as a non-repeating 3 x 3 grid: outcome groups are
+# labelled once down the left margin and emergency departments once at the top.
+add_panel_grid <- function(data) {
+    data %>%
+        mutate(
+            outcome_group = factor(
+                sub("_.*$", "", dataset_name),
+                levels = c("general", "hw", "ili"),
+                labels = c("General", "HRI", "ILI")
+            ),
+            emergency_department = factor(
+                sub("^[^_]+_", "", dataset_name),
+                levels = c("giustiniani", "osa", "pediatrico"),
+                labels = c("Giustiniani", "Sant'Antonio", "Pediatric")
+            )
+        )
+}
+
+figure_text_size <- 13
+
+figure_theme <- theme_bw(base_size = figure_text_size) +
+    theme(
+        text = element_text(size = figure_text_size),
+        axis.text = element_text(size = figure_text_size),
+        legend.position = "bottom",
+        legend.text = element_text(size = figure_text_size),
+        legend.title = element_text(size = figure_text_size),
+        strip.placement = "outside",
+        strip.background = element_blank(),
+        strip.text.x = element_text(size = figure_text_size, face = "bold"),
+        strip.text.y.left = element_text(
+            size = figure_text_size, face = "bold", angle = 90
+        ),
+        panel.spacing.x = grid::unit(0.7, "lines"),
+        panel.spacing.y = grid::unit(1.5, "lines")
+    )
+
 prot_1_weekly <- results %>%
     filter(model_file != "") %>%
     filter(temporal_aggregation == "weekly") %>%
@@ -106,7 +150,8 @@ prot_1_weekly <- results %>%
     distinct(dataset_name, lag, subset, driver, .keep_all = TRUE) %>%
     group_by(dataset_name) %>%
     mutate(delta_aic = aic - min(aic, na.rm = TRUE)) %>%
-    ungroup()
+    ungroup() %>%
+    add_panel_grid()
 
 
 prot_1_weekly_baseline <- results %>%
@@ -116,7 +161,10 @@ prot_1_weekly_baseline <- results %>%
             group_by(dataset_name) %>%
             summarise(
                 point_min = min(mape),
-                point_max = max(mape), .groups = "drop"
+                point_max = max(mape),
+                x_min = min(delta_aic),
+                x_max = max(delta_aic),
+                .groups = "drop"
             ),
         by = "dataset_name"
     ) %>%
@@ -124,17 +172,11 @@ prot_1_weekly_baseline <- results %>%
     filter(temporal_aggregation == "weekly") %>%
     mutate(
         blue_max = if_else(mape >= point_max, Inf, mape),
-        red_min = if_else(mape <= point_min, -Inf, mape)
-    )
-
-baseline_labels_2025 <- setNames(
-    sprintf(
-        "%s\nBaseline MAPE: %.2f%%",
-        dataset_labels[prot_1_weekly_baseline$dataset_name],
-        prot_1_weekly_baseline$mape
-    ),
-    prot_1_weekly_baseline$dataset_name
-)
+        red_min = mape,
+        x_label = x_min + 0.03 * pmax(x_max - x_min, 1),
+        baseline_label = sprintf("%.1f%%", mape)
+    ) %>%
+    add_panel_grid()
 
 
 model_pvalues <- bind_rows(
@@ -164,7 +206,7 @@ prot_1_weekly <- bind_rows(
 
 ggplot() +
     geom_rect(
-        data = prot_1_weekly_baseline %>% filter(mape > point_min),
+        data = prot_1_weekly_baseline,
         aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = blue_max),
         fill = "lightblue",
         alpha = 0.35,
@@ -177,10 +219,17 @@ ggplot() +
         alpha = 0.25,
         inherit.aes = FALSE
     ) +
+    geom_hline(
+        data = prot_1_weekly_baseline %>%
+            filter(mape <= point_max),
+        aes(yintercept = mape),
+        color = "black",
+        linewidth = 0.5
+    ) +
     geom_point(
         data = prot_1_weekly %>% filter(driver_kind == "none"),
         aes(x = delta_aic, y = mape, shape = "none"),
-        size = 2.5,
+        size = 3.5,
         color = "black",
     ) +
     geom_point(
@@ -210,7 +259,7 @@ ggplot() +
         ),
         # fontface = "bold",
         color = "black",
-        size = 3,
+        size = figure_text_size / 2.845276,
         nudge_x = 4,
         hjust = 0,
         direction = "y",
@@ -218,14 +267,47 @@ ggplot() +
         point.padding = 0.3,
         min.segment.length = 0,
         segment.color = "black",
-        segment.linewidth = 0.4,
+        segment.size = 0.4,
         segment.alpha = 1,
         show.legend = FALSE
     ) +
-    facet_wrap(
-        ~dataset_name,
+    geom_text(
+        data = prot_1_weekly_baseline %>% filter(mape > point_max),
+        aes(
+            x = x_label,
+            label = baseline_label
+        ),
+        y = Inf,
+        vjust = -0.35,
+        hjust = 0,
+        size = figure_text_size / 2.845276,
+        fontface = "bold",
+        color = "black",
+        show.legend = FALSE,
+        inherit.aes = FALSE
+    ) +
+    geom_label(
+        data = prot_1_weekly_baseline %>% filter(mape <= point_max),
+        aes(x = x_label, y = mape, label = baseline_label),
+        vjust = -0.2,
+        hjust = 0,
+        size = figure_text_size / 2.845276,
+        fontface = "bold",
+        color = "black",
+        fill = "white",
+        label.padding = grid::unit(0.08, "lines"),
+        label.r = grid::unit(0.05, "lines"),
+        label.size = 0.2,
+        show.legend = FALSE,
+        inherit.aes = FALSE
+    ) +
+    ggh4x::facet_grid2(
+        rows = vars(outcome_group),
+        cols = vars(emergency_department),
         scales = "free",
-        labeller = ggplot2::as_labeller(baseline_labels_2025)
+        axes = "all",
+        independent = "all",
+        switch = "y"
     ) +
     scale_color_discrete(
         name = "Lag (weeks)",
@@ -240,9 +322,9 @@ ggplot() +
         labels = driver_kind_labels,
         guide = guide_legend(order = 1)
     ) +
-    scale_y_continuous(labels = scales::label_percent(scale = 1)) +
-    theme_bw(base_size = 10) +
-    theme(legend.position = "bottom") +
+    scale_y_continuous(labels = format_mape_axis) +
+    coord_cartesian(clip = "off") +
+    figure_theme +
     labs(
         x = expression(Delta * "AIC"),
         y = "MAPE"
@@ -251,7 +333,7 @@ ggplot() +
 
 ggsave(
     filename = "graphs/fig3_prot2_weekly.pdf",
-    width = 12,
+    width = 11,
     height = 8.5,
     units = "in",
 )
@@ -284,7 +366,8 @@ prot_1_monthly <- results %>%
     distinct(dataset_name, lag, subset, driver, .keep_all = TRUE) %>%
     group_by(dataset_name) %>%
     mutate(delta_aic = aic - min(aic, na.rm = TRUE)) %>%
-    ungroup()
+    ungroup() %>%
+    add_panel_grid()
 
 
 prot_1_monthly_baseline <- results %>%
@@ -294,7 +377,10 @@ prot_1_monthly_baseline <- results %>%
             group_by(dataset_name) %>%
             summarise(
                 point_min = min(mape),
-                point_max = max(mape), .groups = "drop"
+                point_max = max(mape),
+                x_min = min(delta_aic),
+                x_max = max(delta_aic),
+                .groups = "drop"
             ),
         by = "dataset_name"
     ) %>%
@@ -302,17 +388,11 @@ prot_1_monthly_baseline <- results %>%
     filter(temporal_aggregation == "monthly") %>%
     mutate(
         blue_max = if_else(mape >= point_max, Inf, mape),
-        red_min = if_else(mape <= point_min, -Inf, mape)
-    )
-
-baseline_labels_monthly <- setNames(
-    sprintf(
-        "%s\nBaseline MAPE: %.2f%%",
-        dataset_labels[prot_1_monthly_baseline$dataset_name],
-        prot_1_monthly_baseline$mape
-    ),
-    prot_1_monthly_baseline$dataset_name
-)
+        red_min = mape,
+        x_label = x_min + 0.03 * pmax(x_max - x_min, 1),
+        baseline_label = sprintf("%.1f%%", mape)
+    ) %>%
+    add_panel_grid()
 
 
 model_pvalues_monthly <- extract_model_pvalues(prot_1_monthly) %>%
@@ -340,7 +420,7 @@ prot_1_monthly <- bind_rows(
 
 ggplot() +
     geom_rect(
-        data = prot_1_monthly_baseline %>% filter(mape > point_min),
+        data = prot_1_monthly_baseline,
         aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = blue_max),
         fill = "lightblue",
         alpha = 0.35,
@@ -353,10 +433,17 @@ ggplot() +
         alpha = 0.25,
         inherit.aes = FALSE
     ) +
+    geom_hline(
+        data = prot_1_monthly_baseline %>%
+            filter(mape <= point_max),
+        aes(yintercept = mape),
+        color = "black",
+        linewidth = 0.5
+    ) +
     geom_point(
         data = prot_1_monthly %>% filter(driver_kind == "none"),
         aes(x = delta_aic, y = mape, shape = "none"),
-        size = 2.5,
+        size = 3.5,
         color = "black",
     ) +
     geom_point(
@@ -386,7 +473,7 @@ ggplot() +
         ),
         # fontface = "bold",
         color = "black",
-        size = 3,
+        size = figure_text_size / 2.845276,
         nudge_x = 4,
         hjust = 0,
         direction = "y",
@@ -394,14 +481,47 @@ ggplot() +
         point.padding = 0.3,
         min.segment.length = 0,
         segment.color = "black",
-        segment.linewidth = 0.4,
+        segment.size = 0.4,
         segment.alpha = 1,
         show.legend = FALSE
     ) +
-    facet_wrap(
-        ~dataset_name,
+    geom_text(
+        data = prot_1_monthly_baseline %>% filter(mape > point_max),
+        aes(
+            x = x_label,
+            label = baseline_label
+        ),
+        y = Inf,
+        vjust = -0.35,
+        hjust = 0,
+        size = figure_text_size / 2.845276,
+        fontface = "bold",
+        color = "black",
+        show.legend = FALSE,
+        inherit.aes = FALSE
+    ) +
+    geom_label(
+        data = prot_1_monthly_baseline %>% filter(mape <= point_max),
+        aes(x = x_label, y = mape, label = baseline_label),
+        vjust = -0.2,
+        hjust = 0,
+        size = figure_text_size / 2.845276,
+        fontface = "bold",
+        color = "black",
+        fill = "white",
+        label.padding = grid::unit(0.08, "lines"),
+        label.r = grid::unit(0.05, "lines"),
+        label.size = 0.2,
+        show.legend = FALSE,
+        inherit.aes = FALSE
+    ) +
+    ggh4x::facet_grid2(
+        rows = vars(outcome_group),
+        cols = vars(emergency_department),
         scales = "free",
-        labeller = ggplot2::as_labeller(baseline_labels_monthly)
+        axes = "all",
+        independent = "all",
+        switch = "y"
     ) +
     scale_color_discrete(
         name = "Lag (months)",
@@ -416,9 +536,9 @@ ggplot() +
         labels = driver_kind_labels,
         guide = guide_legend(order = 1)
     ) +
-    scale_y_continuous(labels = scales::label_percent(scale = 1)) +
-    theme_bw(base_size = 10) +
-    theme(legend.position = "bottom") +
+    scale_y_continuous(labels = format_mape_axis) +
+    coord_cartesian(clip = "off") +
+    figure_theme +
     labs(
         x = expression(Delta * "AIC"),
         y = "MAPE"
@@ -427,7 +547,7 @@ ggplot() +
 
 ggsave(
     filename = "graphs/fig3_prot2_monthly.pdf",
-    width = 12,
+    width = 11,
     height = 8.5,
     units = "in",
 )
